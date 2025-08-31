@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CornerScan — Scan Page to PDF</title>
+  <style>
+    :root { --bg:#0b0b10; --card:#14141c; --text:#f4f6fb; --muted:#aab0c0; --accent:#7aa2ff; }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial,sans-serif;}
+    .wrap{max-width:720px;margin:24px auto;padding:20px}
+    .card{background:var(--card);border-radius:18px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    h1{margin:0 0 8px;font-size:28px;letter-spacing:.3px}
+    p{color:var(--muted);margin:0 0 16px;font-size:14px}
+    .video-wrap{position:relative;border:1px solid #2a2f3c;border-radius:16px;overflow:hidden}
+    video{width:100%;height:auto;display:block;background:#000}
+    .frame-hint{position:absolute;inset:0;pointer-events:none;}
+    .frame-hint:after{content:"";position:absolute;inset:12px;border:2px dashed rgba(255,255,255,.35);border-radius:12px}
+    .controls{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+    button{appearance:none;border:none;border-radius:12px;padding:12px 14px;font-weight:600;cursor:pointer}
+    .primary{background:var(--accent);color:#0b1224}
+    .ghost{background:#1b1f2b;color:var(--text)}
+    .danger{background:#ff6b6b;color:#160a0a}
+    .disabled{opacity:.6;cursor:not-allowed}
+    .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+    .hint{font-size:12px;margin-top:8px}
+    .hidden{display:none}
+    .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1e2433;color:#cdd5ea;padding:10px 14px;border-radius:12px;box-shadow:0 8px 25px rgba(0,0,0,.4);font-size:13px;opacity:0;transition:opacity .25s ease}
+    .toast.show{opacity:1}
+    footer{opacity:.6;text-align:center;margin-top:14px;font-size:12px}
+    select{background:#1b1f2b;color:var(--text);border:1px solid #2a2f3c;border-radius:10px;padding:10px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>CornerScan</h1>
+      <p>Place your paper in view, with the <strong>QR sticker in any corner</strong>. Tap capture to save a clean <strong>PDF</strong>. Works best under bright, even light.</p>
+      <div class="row" style="margin-bottom:10px">
+        <label for="cameraSelect" class="hint">Camera</label>
+        <select id="cameraSelect"></select>
+      </div>
+      <div class="video-wrap">
+        <video id="video" playsinline></video>
+        <div class="frame-hint"></div>
+      </div>
+      <div class="controls">
+        <button id="startBtn" class="primary">Start camera</button>
+        <button id="captureBtn" class="ghost" disabled>Capture → PDF</button>
+        <button id="stopBtn" class="danger" disabled>Stop</button>
+      </div>
+      <p class="hint">Tip: Fill the dashed frame with the page. Hold steady for a sharp result. (Auto-crop is not in this MVP — frame it well.)</p>
+    </div>
+    <footer>CornerScan MVP • No data leaves your device • Built with getUserMedia + jsPDF</footer>
+  </div>
+
+  <canvas id="canvas" class="hidden"></canvas>
+
+  <div id="toast" class="toast">Saved scan.pdf</div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const startBtn = document.getElementById('startBtn');
+    const captureBtn = document.getElementById('captureBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const cameraSelect = document.getElementById('cameraSelect');
+    const toast = document.getElementById('toast');
+
+    let stream = null;
+    let currentDeviceId = null;
+
+    async function listCameras() {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videos = devices.filter(d => d.kind === 'videoinput');
+        cameraSelect.innerHTML = '';
+        videos.forEach((d, i) => {
+          const opt = document.createElement('option');
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `Camera ${i+1}`;
+          cameraSelect.appendChild(opt);
+        });
+        if (videos.length && !currentDeviceId) currentDeviceId = videos[videos.length-1].deviceId; // prefer last (often back cam)
+        cameraSelect.value = currentDeviceId || cameraSelect.value;
+      } catch (e) {
+        console.warn('Could not list cameras', e);
+      }
+    }
+
+    async function startCamera() {
+      try {
+        if (stream) stopCamera();
+        const constraints = {
+          video: {
+            deviceId: currentDeviceId ? { exact: currentDeviceId } : undefined,
+            facingMode: currentDeviceId ? undefined : { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 }
+          },
+          audio: false
+        };
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        await video.play();
+        captureBtn.disabled = false;
+        stopBtn.disabled = false;
+        startBtn.disabled = true;
+      } catch (err) {
+        alert('Camera permission denied or unavailable.');
+        console.error(err);
+      }
+    }
+
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+      captureBtn.disabled = true;
+      stopBtn.disabled = true;
+      startBtn.disabled = false;
+    }
+
+    function showToast(msg='Saved scan.pdf'){
+      toast.textContent = msg;
+      toast.classList.add('show');
+      setTimeout(()=> toast.classList.remove('show'), 1800);
+    }
+
+    async function captureToPdf(){
+      if (!stream) return;
+      const v = video;
+      const w = v.videoWidth;
+      const h = v.videoHeight;
+      if (!w || !h) return;
+
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(v, 0, 0, w, h);
+
+      // Convert to PDF (fit to A4 with preserved aspect ratio)
+      const { jsPDF } = window.jspdf;
+      const orientation = h >= w ? 'portrait' : 'landscape';
+      const pdf = new jsPDF({ orientation, unit: 'pt', format: 'a4' });
+      const pageW = pdf.internal.pageSize.getWidth();
+      const pageH = pdf.internal.pageSize.getHeight();
+      const imgData = canvas.toDataURL('image/jpeg', 0.95);
+
+      const scale = Math.min(pageW / w, pageH / h);
+      const drawW = w * scale;
+      const drawH = h * scale;
+      const dx = (pageW - drawW) / 2;
+      const dy = (pageH - drawH) / 2;
+
+      pdf.addImage(imgData, 'JPEG', dx, dy, drawW, drawH);
+      pdf.save('scan.pdf');
+      showToast();
+    }
+
+    startBtn.addEventListener('click', async () => {
+      await listCameras();
+      await startCamera();
+    });
+    stopBtn.addEventListener('click', stopCamera);
+    captureBtn.addEventListener('click', captureToPdf);
+
+    cameraSelect.addEventListener('change', async (e) => {
+      currentDeviceId = e.target.value;
+      await startCamera();
+    });
+
+    // Pre-populate cameras after a permission-initiating call on some browsers
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      // no-op; UI requires Start button to respect permissions UX
+    } else {
+      alert('Camera API not supported in this browser. Try Chrome or Safari.');
+    }
+  </script>
+</body>
+</html>
